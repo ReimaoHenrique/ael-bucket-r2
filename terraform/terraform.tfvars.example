@@ -1,0 +1,4 @@
+cloudflare_api_token = "sua_api_token_aqui"
+account_id            = "seu_account_id_aqui"
+bucket_name           = "meu-bucket-r2"
+location              = "wnam"
