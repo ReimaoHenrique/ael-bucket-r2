@@ -70,9 +70,28 @@ pub struct FileInfo {
     pub modified: Option<String>,
 }
 
-pub async fn list_files() -> Result<Vec<FileInfo>, AppError> {
+#[derive(Serialize)]
+pub struct ListOutput {
+    pub files: Vec<FileInfo>,
+    pub folders: Vec<String>,
+}
+
+pub async fn list_files(prefix: Option<&str>) -> Result<ListOutput, AppError> {
     let c = client();
-    let resp = c.list_objects_v2().bucket(bucket()).send().await?;
+
+    let req = if let Some(prefix) = prefix.filter(|p| !p.is_empty()) {
+        c.list_objects_v2()
+            .bucket(bucket())
+            .prefix(prefix)
+            .delimiter("/")
+    } else {
+        c.list_objects_v2()
+            .bucket(bucket())
+            .delimiter("/")
+    };
+
+    let resp = req.send().await?;
+
     let files = resp
         .contents()
         .iter()
@@ -82,7 +101,14 @@ pub async fn list_files() -> Result<Vec<FileInfo>, AppError> {
             modified: o.last_modified().map(|d| d.to_string()),
         })
         .collect();
-    Ok(files)
+
+    let folders = resp
+        .common_prefixes()
+        .iter()
+        .map(|p| p.prefix().unwrap_or_default().to_string())
+        .collect();
+
+    Ok(ListOutput { files, folders })
 }
 
 pub async fn presign_put(key: &str, content_type: &str) -> Result<String, AppError> {

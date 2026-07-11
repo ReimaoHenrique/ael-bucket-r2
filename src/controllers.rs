@@ -1,4 +1,4 @@
-use axum::extract::{Json, Multipart, Path};
+use axum::extract::{Json, Multipart, Path, Query};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
@@ -37,9 +37,14 @@ pub async fn health() -> Response {
     json_response(StatusCode::OK, json!({ "ok": true, "bucket": r2::bucket() }))
 }
 
-pub async fn list() -> Result<Response, r2::AppError> {
-    let files = r2::list_files().await?;
-    Ok(json_response(StatusCode::OK, json!({ "files": files })))
+#[derive(Deserialize)]
+pub struct ListQuery {
+    prefix: Option<String>,
+}
+
+pub async fn list(Query(q): Query<ListQuery>) -> Result<Response, r2::AppError> {
+    let output = r2::list_files(q.prefix.as_deref()).await?;
+    Ok(json_response(StatusCode::OK, json!({ "files": output.files, "folders": output.folders })))
 }
 
 pub async fn presign(Json(body): Json<PresignBody>) -> Result<Response, r2::AppError> {
@@ -51,20 +56,35 @@ pub async fn presign(Json(body): Json<PresignBody>) -> Result<Response, r2::AppE
 }
 
 pub async fn upload(mut multipart: Multipart) -> Result<Response, r2::AppError> {
+    let mut custom_key: Option<String> = None;
+    let mut file_data: Option<(String, String, Vec<u8>)> = None;
+
     while let Some(field) = multipart.next_field().await? {
-        if let Some(filename) = field.file_name().map(|s| s.to_string()) {
+        let name = field.name().map(|s| s.to_string());
+
+        if name.as_deref() == Some("key") {
+            custom_key = Some(field.text().await?);
+            continue;
+        }
+
+        if name.as_deref() == Some("file") {
+            let filename = field
+                .file_name()
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| "file".to_string());
             let ct = field
                 .content_type()
                 .map(|s| s.to_string())
                 .unwrap_or_else(|| "application/octet-stream".to_string());
-
-            let data = field.bytes().await?;
-            r2::upload(&filename, &ct, data.to_vec()).await?;
-            return Ok(json_response(
-                StatusCode::OK,
-                json!({ "ok": true, "key": filename }),
-            ));
+            let data = field.bytes().await?.to_vec();
+            file_data = Some((filename, ct, data));
         }
+    }
+
+    if let Some((filename, ct, data)) = file_data {
+        let key = custom_key.unwrap_or(filename);
+        r2::upload(&key, &ct, data).await?;
+        return Ok(json_response(StatusCode::OK, json!({ "ok": true, "key": key })));
     }
 
     Ok(json_response(
